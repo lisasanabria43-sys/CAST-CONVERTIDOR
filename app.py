@@ -173,55 +173,169 @@ def generate_excel(df):
     
     return output
 
+def process_cst_file(file_bytes):
+    from collections import Counter
+    # Busca patrones de E seguido de números en los bytes
+    pattern = re.compile(rb'E\d+')
+    matches = pattern.findall(file_bytes)
+    
+    if not matches:
+        return None, "No se detectaron labels tipo E+número en el archivo."
+        
+    str_matches = [m.decode('utf-8', errors='ignore') for m in matches]
+    unique_labels = list(set(str_matches))
+    
+    # 4. Extraer longitud de cada label
+    lengths = [len(label) for label in unique_labels]
+    
+    # 8. Identificar la longitud dominante (la más frecuente)
+    most_common_length = Counter(lengths).most_common(1)[0][0]
+    
+    warning_msg = None
+    if len(set(lengths)) > 1:
+        warning_msg = "⚠️ Se han detectado labels con longitudes diferentes. Para mantener el modo seguro, se procesará únicamente la longitud dominante."
+        
+    # 5. Ordenar por el número original de menor a mayor
+    unique_labels.sort(key=lambda x: int(x[1:]))
+    
+    mapping = {}
+    preview_data = []
+    new_counter = 1
+    
+    # 9. Crear el mapa solo con los labels de la longitud dominante
+    for label in unique_labels:
+        label_len = len(label)
+        orig_num = int(label[1:])
+        
+        if label_len == most_common_length:
+            num_digits = most_common_length - 1
+            num_str = str(new_counter).zfill(num_digits)
+            new_label = f"E{num_str}"
+            mapping[label] = new_label
+            status = "Procesado"
+            new_counter += 1
+        else:
+            new_label = "N/A"
+            status = "Ignorado"
+            
+        preview_data.append({
+            "Label Original": label,
+            "Número Original": orig_num,
+            "Label Nuevo": new_label,
+            "Longitud": label_len,
+            "Estado": status
+        })
+        
+    # 10. Reemplazar en todo el archivo (inclusive dentro de otras cadenas largas)
+    new_bytes = file_bytes
+    for old_label, new_label in mapping.items():
+        old_b = old_label.encode('utf-8')
+        new_b = new_label.encode('utf-8')
+        # Buscamos exactamente la coincidencia E+número sin que le siga otro número
+        replace_pattern = re.compile(re.escape(old_b) + b'(?!\d)')
+        new_bytes = replace_pattern.sub(new_b, new_bytes)
+        
+    summary = {
+        "Total_labels": len(unique_labels),
+        "Primer_label": unique_labels[0] if unique_labels else None,
+        "Ultimo_label": unique_labels[-1] if unique_labels else None,
+        "PreviewData": preview_data,
+        "Warning": warning_msg
+    }
+    
+    return new_bytes, summary
+
 def main():
     st.title("Convertidor de resultados CAST")
-    st.write("Sube un archivo Excel exportado desde CAST/CATS para formatearlo y generar la tabla estandarizada.")
     
-    uploaded_file = st.file_uploader("Elige un archivo Excel (.xls o .xlsx)", type=["xls", "xlsx"])
+    tab_cst, tab_excel = st.tabs(["Renumerar labels CST", "Convertir resultados"])
     
-    if uploaded_file is not None:
-        try:
-            # Leer el archivo excel subido
-            df = pd.read_excel(uploaded_file)
-            
-            st.write("### Datos Originales (Vista Previa)")
-            st.dataframe(df.head())
-            
-            processed_df, summary = process_data(df)
-            
-            if processed_df is not None:
-                st.write("---")
-                st.write("### Resumen")
-                # Mostrar el resumen en columnas
-                col1, col2 = st.columns(2)
+    with tab_excel:
+        st.write("Sube un archivo Excel exportado desde CAST/CATS para formatearlo y generar la tabla estandarizada.")
+        
+        uploaded_file = st.file_uploader("Elige un archivo Excel (.xls o .xlsx)", type=["xls", "xlsx"], key="excel")
+        
+        if uploaded_file is not None:
+            try:
+                # Leer el archivo excel subido
+                df = pd.read_excel(uploaded_file)
                 
-                with col1:
-                    st.info(f"**Total de elementos:** {summary.get('Total de elementos', 'N/A')}")
-                    st.success(f"**Número de tirantes (Force > 0):** {summary.get('Número de tirantes (Force > 0)', 'N/A')}")
-                    st.error(f"**Número de bielas (Force <= 0):** {summary.get('Número de bielas (Force <= 0)', 'N/A')}")
+                st.write("### Datos Originales (Vista Previa)")
+                st.dataframe(df.head())
+                
+                processed_df, summary = process_data(df)
+                
+                if processed_df is not None:
+                    st.write("---")
+                    st.write("### Resumen")
+                    # Mostrar el resumen en columnas
+                    col1, col2 = st.columns(2)
                     
-                with col2:
-                    st.warning(f"**Valor máximo de As (cm2):** {summary.get('Valor máximo de As (cm2)', 'N/A')}")
-                    st.warning(f"**Elemento con mayor As:** {summary.get('Elemento con mayor As', 'N/A')}")
-                    st.error(f"**Mayor Stress Ratio:** {summary.get('Mayor Stress Ratio', 'N/A')}")
+                    with col1:
+                        st.info(f"**Total de elementos:** {summary.get('Total de elementos', 'N/A')}")
+                        st.success(f"**Número de tirantes (Force > 0):** {summary.get('Número de tirantes (Force > 0)', 'N/A')}")
+                        st.error(f"**Número de bielas (Force <= 0):** {summary.get('Número de bielas (Force <= 0)', 'N/A')}")
+                        
+                    with col2:
+                        st.warning(f"**Valor máximo de As (cm2):** {summary.get('Valor máximo de As (cm2)', 'N/A')}")
+                        st.warning(f"**Elemento con mayor As:** {summary.get('Elemento con mayor As', 'N/A')}")
+                        st.error(f"**Mayor Stress Ratio:** {summary.get('Mayor Stress Ratio', 'N/A')}")
+                    
+                    st.write("---")
+                    st.write("### Vista Previa de Tabla Transformada")
+                    st.dataframe(processed_df)
+                    
+                    # Generar el archivo Excel en memoria
+                    excel_file = generate_excel(processed_df)
+                    
+                    st.write("---")
+                    st.download_button(
+                        label="📥 Descargar Excel formateado",
+                        data=excel_file,
+                        file_name="resultados_CAST_formateados.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    )
+                    
+            except Exception as e:
+                st.error(f"Error al procesar el archivo: {str(e)}")
+
+    with tab_cst:
+        st.write("Sube un archivo .CST para renumerar de forma segura los labels de elementos.")
+        st.info("ℹ️ El mapa de equivalencias se genera automáticamente para cada archivo, ordenando los labels por su número original. No se utilizan IDs fijos.")
+        st.warning("⚠️ Esta versión mantiene la longitud de los labels para reducir el riesgo de dañar el archivo. Se recomienda abrir el archivo renumerado en CAST y verificar que el modelo carga correctamente antes de sustituir el archivo original.")
+        
+        cst_file = st.file_uploader("Elige un archivo .CST", type=["cst"], key="cst")
+        
+        if cst_file is not None:
+            try:
+                file_bytes = cst_file.read()
+                new_bytes, summary = process_cst_file(file_bytes)
                 
-                st.write("---")
-                st.write("### Vista Previa de Tabla Transformada")
-                st.dataframe(processed_df)
-                
-                # Generar el archivo Excel en memoria
-                excel_file = generate_excel(processed_df)
-                
-                st.write("---")
-                st.download_button(
-                    label="📥 Descargar Excel formateado",
-                    data=excel_file,
-                    file_name="resultados_CAST_formateados.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                )
-                
-        except Exception as e:
-            st.error(f"Error al procesar el archivo: {str(e)}")
+                if new_bytes is None:
+                    st.error(summary)
+                else:
+                    if summary["Warning"]:
+                        st.warning(summary["Warning"])
+                        
+                    st.write("### Resumen de Detección")
+                    col1, col2, col3 = st.columns(3)
+                    col1.info(f"**Total labels detectados:** {summary['Total_labels']}")
+                    col2.success(f"**Primer label original:** {summary['Primer_label']}")
+                    col3.error(f"**Último label original:** {summary['Ultimo_label']}")
+                    
+                    st.write("### Vista Previa de Equivalencias")
+                    mapping_df = pd.DataFrame(summary["PreviewData"])
+                    st.dataframe(mapping_df, use_container_width=True)
+                    
+                    st.write("---")
+                    st.download_button(
+                        label="📥 Descargar CST renumerado",
+                        data=new_bytes,
+                        file_name="modelo_CAST_renumerado_seguro.CST",
+                        mime="application/octet-stream"
+                    )
+            except Exception as e:
+                st.error(f"Error al procesar el archivo CST: {str(e)}")
 
 if __name__ == "__main__":
     main()
